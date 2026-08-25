@@ -1,0 +1,181 @@
+# Reusable PRD gate. Called by each repo that enforces the policy.
+#
+# A PR may merge only if it references an issue that carries BOTH the `PRD`
+# and `prd-approved` labels — or if the PR itself carries `prd-exempt`.
+#
+# Caller usage (see setup/caller-workflow.yml):
+#   jobs:
+#     prd:
+#       uses: databrainhq/.github/.github/workflows/prd-gate.yml@main
+#       secrets:
+#         cross_repo_token: ${{ secrets.PRD_GATE_TOKEN }}
+
+name: PRD gate
+
+on:
+  workflow_call:
+    inputs:
+      exempt_label:
+        description: Label on the PR that skips the gate.
+        type: string
+        default: prd-exempt
+      approved_label:
+        description: Label the PRD issue must carry.
+        type: string
+        default: prd-approved
+    secrets:
+      cross_repo_token:
+        description: >
+          Token that can read issues in other databrainhq repos. Optional — without
+          it, only same-repo PRD references can be verified.
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          EXEMPT_LABEL: ${{ inputs.exempt_label }}
+          APPROVED_LABEL: ${{ inputs.approved_label }}
+          CROSS_REPO_TOKEN: ${{ secrets.cross_repo_token }}
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) { core.setFailed('PRD gate must run on pull_request events.'); return; }
+
+            const EXEMPT = process.env.EXEMPT_LABEL;
+            const APPROVED = process.env.APPROVED_LABEL;
+            const POLICY = 'https://github.com/databrainhq/.github/blob/main/docs/PRD-POLICY.md';
+
+            // --- escape hatch ------------------------------------------------
+            const prLabels = (pr.labels || []).map(l => l.name.toLowerCase());
+            if (prLabels.includes(EXEMPT.toLowerCase())) {
+              core.notice(`PR carries "${EXEMPT}" — gate skipped. A human with write access applied it.`);
+              return;
+            }
+
+            // --- collect candidate PRD references ----------------------------
+            // Sources: PR body, PR title, and the branch name.
+            const haystack = [pr.body || '', pr.title || '', pr.head?.ref || ''].join('\n');
+            const owner = context.repo.owner;
+            const refs = new Map(); // key -> {owner, repo, number}
+
+            const add = (o, r, n) => {
+              const key = `${o}/${r}#${n}`;
+              if (!refs.has(key)) refs.set(key, { owner: o, repo: r, number: Number(n) });
+            };
+
+            // https://github.com/OWNER/REPO/issues/123
+            for (const m of haystack.matchAll(/https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/gi)) {
+              add(m[1], m[2], m[3]);
+            }
+            // OWNER/REPO#123
+            for (const m of haystack.matchAll(/\b([\w.-]+)\/([\w.-]+)#(\d+)\b/g)) {
+              add(m[1], m[2], m[3]);
+            }
+            // bare #123 -> this repo
+            for (const m of haystack.matchAll(/(?:^|[^\w/])#(\d+)\b/g)) {
+              add(owner, context.repo.repo, m[1]);
+            }
+
+            if (refs.size === 0) {
+              core.setFailed(
+                'No PRD linked.\n\n' +
+                'Add a line to the PR description that links the PRD issue, for example:\n' +
+                '    PRD: #1234\n' +
+                '    PRD: databrainhq/backend#3379\n\n' +
+                `The issue must carry the "PRD" and "${APPROVED}" labels.\n` +
+                `Policy: ${POLICY}`
+              );
+              return;
+            }
+
+            // --- resolve each reference --------------------------------------
+            const crossToken = process.env.CROSS_REPO_TOKEN;
+
+            // Cross-repo reads go over plain fetch so we never depend on a second
+            // Octokit instance being require-able inside github-script.
+            async function readIssue(ref, sameRepo) {
+              if (sameRepo) {
+                const r = await github.rest.issues.get({
+                  owner: ref.owner, repo: ref.repo, issue_number: ref.number,
+                });
+                return r.data;
+              }
+              if (!crossToken) {
+                const e = new Error('no PRD_GATE_TOKEN secret set');
+                e.noToken = true;
+                throw e;
+              }
+              const res = await fetch(
+                `https://api.github.com/repos/${ref.owner}/${ref.repo}/issues/${ref.number}`,
+                { headers: {
+                    Authorization: `Bearer ${crossToken}`,
+                    Accept: 'application/vnd.github+json',
+                    'User-Agent': 'databrainhq-prd-gate',
+                } },
+              );
+              if (!res.ok) {
+                const e = new Error(`HTTP ${res.status}`);
+                e.status = res.status;
+                throw e;
+              }
+              return res.json();
+            }
+
+            const report = [];
+            let approvedRef = null;
+
+            for (const ref of refs.values()) {
+              const sameRepo = ref.owner === owner && ref.repo === context.repo.repo;
+              let issue;
+              try {
+                issue = await readIssue(ref, sameRepo);
+              } catch (e) {
+                report.push(
+                  `- ${ref.owner}/${ref.repo}#${ref.number} — could not read (${e.status || e.message})`
+                  + (e.noToken ? '. Set the PRD_GATE_TOKEN secret to allow cross-repo checks.' : '')
+                );
+                continue;
+              }
+
+              // A PR is not a PRD, even though the issues API returns both.
+              if (issue.pull_request) {
+                report.push(`- ${ref.owner}/${ref.repo}#${ref.number} — is a pull request, not a PRD issue`);
+                continue;
+              }
+
+              const labels = (issue.labels || [])
+                .map(l => (typeof l === 'string' ? l : l.name).toLowerCase());
+              const isPrd = labels.includes('prd');
+              const isApproved = labels.includes(APPROVED.toLowerCase());
+
+              if (isPrd && isApproved) { approvedRef = { ref, issue }; break; }
+              if (isPrd) report.push(`- ${ref.owner}/${ref.repo}#${ref.number} "${issue.title}" — PRD found, but not yet ${APPROVED}`);
+              else report.push(`- ${ref.owner}/${ref.repo}#${ref.number} "${issue.title}" — not labelled PRD`);
+            }
+
+            if (approvedRef) {
+              const { ref, issue } = approvedRef;
+              core.notice(`Approved PRD: ${ref.owner}/${ref.repo}#${ref.number} — ${issue.title}`);
+              await core.summary
+                .addHeading('PRD gate passed', 3)
+                .addRaw(`Approved PRD: [${ref.owner}/${ref.repo}#${ref.number}](${issue.html_url}) — ${issue.title}`)
+                .write();
+              return;
+            }
+
+            core.setFailed(
+              `No approved PRD found for this PR.\n\n${report.join('\n')}\n\n` +
+              `Fix one of these:\n` +
+              `  1. Link the right PRD issue in the PR description ("PRD: #1234").\n` +
+              `  2. Get the PRD approved — a reviewer adds the "${APPROVED}" label.\n` +
+              `  3. If this genuinely needs no PRD, a maintainer adds "${EXEMPT}" to this PR.\n\n` +
+              `Policy: ${POLICY}`
+            );

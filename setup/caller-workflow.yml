@@ -1,0 +1,24 @@
+# Copy this file to .github/workflows/prd-gate.yml in each repo that enforces the
+# PRD policy (frontend-mono, backend, plugin-in-app).
+#
+# One-time prerequisites:
+#   1. databrainhq/.github must allow its workflows to be reused by org repos:
+#      Settings -> Actions -> General -> Access -> "Accessible from repositories
+#      in the databrainhq organization".
+#   2. Add the org secret PRD_GATE_TOKEN (a fine-grained PAT or GitHub App token
+#      with read access to Issues on databrainhq repos). Without it the gate can
+#      still verify same-repo PRD links, but not cross-repo ones.
+#   3. Make "PRD gate / check" a required status check on the default branch:
+#      Settings -> Branches -> branch protection -> Require status checks.
+
+name: PRD gate
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+jobs:
+  prd:
+    uses: databrainhq/.github/.github/workflows/prd-gate.yml@main
+    secrets:
+      cross_repo_token: ${{ secrets.PRD_GATE_TOKEN }}
