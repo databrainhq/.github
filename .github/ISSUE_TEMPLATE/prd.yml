@@ -1,0 +1,112 @@
+name: "PRD (full)"
+description: "Feature or change that crosses a repo boundary, changes a contract, or needs a migration."
+title: "PRD: "
+labels: ["PRD", "prd:draft"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Full PRD. Use this when the change crosses a repo boundary, changes an API or
+        storage contract, needs a migration, or a reviewer could reasonably disagree
+        about the approach.
+
+        Smaller than that? Close this and open a **PRD (lite)** instead.
+
+        A PR cannot merge until this issue carries the `prd-approved` label.
+
+  - type: input
+    id: owner
+    attributes:
+      label: Owner
+      description: One name. The person who answers review comments.
+    validations: { required: true }
+
+  - type: dropdown
+    id: repos
+    attributes:
+      label: Repos affected
+      multiple: true
+      options: [frontend-mono, backend, plugin-in-app, mcp-server, hasura, docs, website, other]
+    validations: { required: true }
+
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      description: Specs, ADRs, superseded docs, related PRDs. One per line.
+      placeholder: |
+        Schema: specs/semantic-layer-v2.md
+        Decision: docs/adr/0001-....md
+        Supersedes: #1234
+
+  - type: textarea
+    id: shipping
+    attributes:
+      label: What are we shipping?
+      description: The thing itself, not the motivation. One paragraph.
+    validations: { required: true }
+
+  - type: textarea
+    id: success
+    attributes:
+      label: How do we know it worked?
+      description: Outcomes you can check after the merge. Not a feeling.
+    validations: { required: true }
+
+  - type: textarea
+    id: hard
+    attributes:
+      label: What's the hard part?
+      description: The real constraint. If there is no hard part, use PRD (lite) instead.
+    validations: { required: true }
+
+  - type: textarea
+    id: notdoing
+    attributes:
+      label: What are we explicitly NOT doing?
+      description: >
+        The most important section. List what is cut. Mark each as cut or deferred and
+        mean it. Anything revived later needs its own PRD.
+    validations: { required: true }
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What ships together, and what is out.
+      value: |
+        |                     | In  | Out |
+        | ------------------- | --- | --- |
+        | Ships together      |     |     |
+        | Nice later, no date |     |     |
+    validations: { required: true }
+
+  - type: input
+    id: contract
+    attributes:
+      label: One contract
+      description: The single sentence a reviewer should be able to repeat back.
+    validations: { required: true }
+
+  - type: textarea
+    id: rollout
+    attributes:
+      label: Rollout
+      description: Flags, migrations, merge order across repos, and the back-out.
+    validations: { required: true }
+
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks
+      description: What breaks if we are wrong, and who notices first.
+
+  - type: checkboxes
+    id: ack
+    attributes:
+      label: Before you request review
+      options:
+        - label: "The NOT doing section is filled in, not left as a placeholder."
+          required: true
+        - label: "I have read docs/PRD-POLICY.md."
+          required: true
